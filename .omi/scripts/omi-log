@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# omi-log — append a session entry to .omi/log.md
+#
+# Usage:
+#   omi-log "<summary>" \
+#     [--task <text>] \
+#     [--status shipped|in-progress|blocked|error|note] \
+#     [--files <comma-separated paths>] \
+#     [--decision <text>] (repeatable) \
+#     [--learning "type=<t> text=<text>"] (repeatable) \
+#     [--blocker <text>] (repeatable) \
+#     [--next <text>] (repeatable) \
+#     [--agent <agent-id>] \
+#     [--host <host>]
+#
+# If --agent / --host are not provided, omi-log auto-detects from environment:
+#   - $OMI_AGENT, $OMI_HOST (preferred — set by harness)
+#   - $ANTHROPIC_MODEL, $CLAUDE_MODEL (Claude Code sets these)
+#   - $CODEX_MODEL, $OPENAI_MODEL (Codex / GPT-5 set these)
+#   - falls back to "unknown" / hostname
+
+set -eo pipefail
+# Note: -u (unbound variable) intentionally NOT used — bash array expansions
+# like "${ARR[@]}" trip -u when ARR is empty, even though that's the standard
+# pattern. We lose strict-undefined checking; we keep the safer -e + pipefail.
+
+# ---------------------------------------------------------------- locate ---
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OMI_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+LOG_FILE="$OMI_DIR/log.md"
+
+if [[ ! -f "$LOG_FILE" ]]; then
+  echo "omi-log: $LOG_FILE not found. Did you run omi-init?" >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------- parse ----
+SUMMARY=""
+TASK=""
+STATUS="note"
+FILES=""
+DECISIONS=()
+LEARNINGS=()
+BLOCKERS=()
+NEXT_ITEMS=()
+AGENT=""
+HOST=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --task)     TASK="$2"; shift 2 ;;
+    --status)   STATUS="$2"; shift 2 ;;
+    --files)    FILES="$2"; shift 2 ;;
+    --decision) DECISIONS+=("$2"); shift 2 ;;
+    --learning) LEARNINGS+=("$2"); shift 2 ;;
+    --blocker)  BLOCKERS+=("$2"); shift 2 ;;
+    --next)     NEXT_ITEMS+=("$2"); shift 2 ;;
+    --agent)    AGENT="$2"; shift 2 ;;
+    --host)     HOST="$2"; shift 2 ;;
+    -h|--help)
+      head -25 "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      if [[ -z "$SUMMARY" ]]; then
+        SUMMARY="$1"
+      else
+        echo "omi-log: unexpected positional arg: $1" >&2
+        exit 2
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$SUMMARY" ]]; then
+  echo "omi-log: summary is required (first positional arg)" >&2
+  echo "  Try: omi-log 'fixed X' --status shipped" >&2
+  exit 2
+fi
+
+case "$STATUS" in
+  shipped|in-progress|blocked|error|note) : ;;
+  *)
+    echo "omi-log: invalid --status '$STATUS' (must be one of: shipped|in-progress|blocked|error|note)" >&2
+    exit 2
+    ;;
+esac
+
+# ---------------------------------------------------------------- detect ----
+if [[ -z "$AGENT" ]]; then
+  AGENT="${OMI_AGENT:-${ANTHROPIC_MODEL:-${CLAUDE_MODEL:-${CODEX_MODEL:-${OPENAI_MODEL:-unknown}}}}}"
+fi
+
+if [[ -z "$HOST" ]]; then
+  if [[ -n "${OMI_HOST:-}" ]]; then
+    HOST="$OMI_HOST"
+  elif [[ -n "${CLOUD_DISPATCH:-}${CLAUDE_CLOUD:-}" ]]; then
+    HOST="cloud-dispatch"
+  else
+    H=$(hostname -s 2>/dev/null || echo "unknown")
+    case "$H" in
+      MOs-iMac*|*iMac*)        HOST="imac" ;;
+      MacBook-Air*|*Air*)      HOST="macbook-air" ;;
+      MacBook-Pro*|*Pro*)      HOST="laptop" ;;
+      *)                       HOST="$H" ;;
+    esac
+  fi
+fi
+
+MACHINE=$(hostname -s 2>/dev/null || echo "unknown")
+
+# ---------------------------------------------------------------- git ------
+BRANCH="none"
+COMMIT="none"
+if git -C "$OMI_DIR/.." rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  BRANCH=$(git -C "$OMI_DIR/.." rev-parse --abbrev-ref HEAD 2>/dev/null || echo "none")
+  COMMIT=$(git -C "$OMI_DIR/.." rev-parse --short HEAD 2>/dev/null || echo "none")
+fi
+
+# ---------------------------------------------------------------- id ------
+DATE_ISO=$(date +"%Y-%m-%dT%H:%M:%S%z")
+DATE_FOR_ID=$(date +"%Y-%m-%dT%H-%M")
+# SIGPIPE-safe entropy: use openssl if available, fall back to /dev/urandom + od
+if command -v openssl >/dev/null 2>&1; then
+  SHORT_HASH=$(openssl rand -hex 3)
+else
+  SHORT_HASH=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
+fi
+ENTRY_ID="${DATE_FOR_ID}-${SHORT_HASH}"
+
+# ---------------------------------------------------------------- format ---
+yaml_list() {
+  local label="$1"; shift
+  if [[ $# -eq 0 ]]; then
+    printf "%s:\n  - none\n" "$label"
+  else
+    printf "%s:\n" "$label"
+    for item in "$@"; do
+      # YAML-safe: escape double-quotes, wrap in quotes
+      esc="${item//\\/\\\\}"
+      esc="${esc//\"/\\\"}"
+      printf "  - \"%s\"\n" "$esc"
+    done
+  fi
+}
+
+yaml_files() {
+  if [[ -z "$FILES" ]]; then
+    printf "files: []\n"
+  else
+    printf "files:\n"
+    IFS=',' read -r -a arr <<< "$FILES"
+    for f in "${arr[@]}"; do
+      f="${f#"${f%%[![:space:]]*}"}"  # trim leading space
+      f="${f%"${f##*[![:space:]]}"}"  # trim trailing space
+      printf "  - \"%s\"\n" "$f"
+    done
+  fi
+}
+
+yaml_learnings() {
+  if [[ ${#LEARNINGS[@]} -eq 0 ]]; then
+    printf "learnings: []\n"
+    return
+  fi
+  printf "learnings:\n"
+  for raw in "${LEARNINGS[@]}"; do
+    # Expected: "type=<t> text=<text>"
+    local t="" txt=""
+    # Crude parser: split on first space after "type=X"
+    if [[ "$raw" =~ ^type=([a-z]+)[[:space:]]+text=(.+)$ ]]; then
+      t="${BASH_REMATCH[1]}"
+      txt="${BASH_REMATCH[2]}"
+    else
+      t="learning"
+      txt="$raw"
+    fi
+    case "$t" in
+      fact|pattern|constraint|preference|decision|learning|observation|goal) : ;;
+      *)
+        echo "omi-log: warn: unknown learning type '$t', defaulting to 'learning'" >&2
+        t="learning"
+        ;;
+    esac
+    esc="${txt//\\/\\\\}"
+    esc="${esc//\"/\\\"}"
+    printf "  - type: %s\n    text: \"%s\"\n" "$t" "$esc"
+  done
+}
+
+# ---------------------------------------------------------------- emit ----
+{
+  printf "\n<!-- omi:entry -->\n"
+  printf "id: %s\n" "$ENTRY_ID"
+  printf "date: %s\n" "$DATE_ISO"
+  printf "host: %s\n" "$HOST"
+  printf "machine: %s\n" "$MACHINE"
+  printf "agent: %s\n" "$AGENT"
+  printf "branch: %s\n" "$BRANCH"
+  printf "commit: %s\n" "$COMMIT"
+  esc_summary="${SUMMARY//\\/\\\\}"; esc_summary="${esc_summary//\"/\\\"}"
+  printf "task: \"%s\"\n" "${TASK:-$esc_summary}"
+  printf "status: %s\n" "$STATUS"
+  yaml_files
+  yaml_list "decisions" "${DECISIONS[@]}"
+  yaml_learnings
+  yaml_list "blockers" "${BLOCKERS[@]}"
+  yaml_list "next"     "${NEXT_ITEMS[@]}"
+  printf "<!-- /omi:entry -->\n"
+} >> "$LOG_FILE"
+
+echo "omi-log: entry $ENTRY_ID appended to .omi/log.md (status: $STATUS, agent: $AGENT, host: $HOST)"

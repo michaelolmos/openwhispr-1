@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# omi-handoff — write a structured session-end handoff entry.
+#
+# Captures more than omi-log: explicit handoff: field with the resume command,
+# longer summary, project state snapshot. Use when switching machines or agents.
+#
+# Usage:
+#   omi-handoff [--non-interactive --summary <s> --resume <cmd> ...]
+#
+# Interactive mode (default): prompts for each field.
+# Non-interactive: pass --summary and --resume; other fields optional.
+
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OMI_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+OMI_LOG="$SCRIPT_DIR/omi-log"
+
+INTERACTIVE=true
+SUMMARY=""
+TASK=""
+RESUME=""
+NEXT_ITEMS=()
+LEARNINGS=()
+BLOCKERS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --non-interactive) INTERACTIVE=false; shift ;;
+    --summary)         SUMMARY="$2"; shift 2 ;;
+    --task)            TASK="$2"; shift 2 ;;
+    --resume)          RESUME="$2"; shift 2 ;;
+    --next)            NEXT_ITEMS+=("$2"); shift 2 ;;
+    --learning)        LEARNINGS+=("$2"); shift 2 ;;
+    --blocker)         BLOCKERS+=("$2"); shift 2 ;;
+    -h|--help)
+      head -12 "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) echo "omi-handoff: unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+prompt() {
+  local label="$1"
+  local default="${2:-}"
+  printf "  %s%s: " "$label" "${default:+ [$default]}"
+  read -r reply
+  echo "${reply:-$default}"
+}
+
+prompt_multi() {
+  local label="$1"
+  echo "  $label (one per line, blank line to end):"
+  local result=()
+  while true; do
+    printf "    > "
+    read -r line
+    [[ -z "$line" ]] && break
+    result+=("$line")
+  done
+  printf '%s\n' "${result[@]}"
+}
+
+if $INTERACTIVE; then
+  echo "=== omi-handoff ==="
+  echo "Writes a session-end handoff entry to .omi/log.md."
+  echo ""
+  [[ -z "$SUMMARY" ]] && SUMMARY=$(prompt "Summary (1 line)" "")
+  [[ -z "$TASK" ]]    && TASK=$(prompt "Task (what you were trying to do)" "$SUMMARY")
+  [[ -z "$RESUME" ]]  && RESUME=$(prompt "Resume command (literal command/action to run first next time)" "")
+  if [[ ${#NEXT_ITEMS[@]} -eq 0 ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && NEXT_ITEMS+=("$line")
+    done < <(prompt_multi "Additional next-actions")
+  fi
+  if [[ ${#LEARNINGS[@]} -eq 0 ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && LEARNINGS+=("$line")
+    done < <(prompt_multi "Learnings (format: type=<t> text=<text>)")
+  fi
+  if [[ ${#BLOCKERS[@]} -eq 0 ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && BLOCKERS+=("$line")
+    done < <(prompt_multi "Blockers")
+  fi
+  echo ""
+fi
+
+[[ -z "$SUMMARY" ]] && { echo "omi-handoff: --summary required" >&2; exit 2; }
+[[ -z "$RESUME" ]]  && { echo "omi-handoff: --resume required (the literal resume command)" >&2; exit 2; }
+
+# Pre-pend the resume command to next: items so it's the FIRST thing
+NEXT_ITEMS=("RESUME: $RESUME" "${NEXT_ITEMS[@]}")
+
+# Status is always "in-progress" for handoffs
+ARGS=(--status in-progress --task "$TASK")
+for d in "${NEXT_ITEMS[@]}"; do ARGS+=(--next "$d"); done
+for l in "${LEARNINGS[@]}"; do ARGS+=(--learning "$l"); done
+for b in "${BLOCKERS[@]}"; do ARGS+=(--blocker "$b"); done
+
+"$OMI_LOG" "$SUMMARY" "${ARGS[@]}"
+echo ""
+echo "Handoff recorded. Resume with: $RESUME"

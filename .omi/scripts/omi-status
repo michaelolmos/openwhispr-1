@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# omi-status — show health of the project's .omi/ log
+#
+# Reports:
+#   - last entry in log.md (id, date, agent, status)
+#   - count of entries in log.md
+#   - count of git commits since the last logged commit (the "unlogged commits" gap)
+#   - whether the git hooks are installed
+#   - whether the OMI ingest state knows about this project
+
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OMI_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT_DIR="$(cd "$OMI_DIR/.." && pwd)"
+LOG_FILE="$OMI_DIR/log.md"
+
+echo "=== omi-status ==="
+echo "project:   $PROJECT_DIR"
+echo "log file:  $LOG_FILE"
+echo ""
+
+if [[ ! -f "$LOG_FILE" ]]; then
+  echo "STATUS:    log.md is missing. Run omi-init."
+  exit 1
+fi
+
+ENTRY_COUNT=$(grep -c "^<!-- omi:entry -->" "$LOG_FILE" || echo "0")
+echo "entries:   $ENTRY_COUNT"
+
+# Last entry block — find the last id/date/agent/status lines
+LAST_ID=$(grep -E "^id: " "$LOG_FILE" | tail -1 | sed 's/^id: //')
+LAST_DATE=$(grep -E "^date: " "$LOG_FILE" | tail -1 | sed 's/^date: //')
+LAST_AGENT=$(grep -E "^agent: " "$LOG_FILE" | tail -1 | sed 's/^agent: //')
+LAST_STATUS=$(grep -E "^status: " "$LOG_FILE" | tail -1 | sed 's/^status: //')
+LAST_COMMIT=$(grep -E "^commit: " "$LOG_FILE" | tail -1 | sed 's/^commit: //')
+
+echo ""
+echo "last entry:"
+echo "  id:      $LAST_ID"
+echo "  date:    $LAST_DATE"
+echo "  agent:   $LAST_AGENT"
+echo "  status:  $LAST_STATUS"
+echo "  commit:  $LAST_COMMIT"
+echo ""
+
+# Unlogged commits gap
+if git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  HEAD_COMMIT=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo "none")
+  if [[ "$LAST_COMMIT" != "none" && "$LAST_COMMIT" != "$HEAD_COMMIT" ]]; then
+    GAP=$(git -C "$PROJECT_DIR" rev-list --count "${LAST_COMMIT}..HEAD" 2>/dev/null || echo "?")
+    echo "git head:  $HEAD_COMMIT"
+    echo "gap:       $GAP commits since last logged entry"
+    if [[ "$GAP" != "0" && "$GAP" != "?" ]]; then
+      echo "           ⚠ ${GAP} commit(s) unlogged — consider running omi-log to catch up"
+    fi
+  else
+    echo "git head:  $HEAD_COMMIT (matches last logged entry)"
+  fi
+fi
+
+# Git hooks installation check
+HOOKS_DIR="$PROJECT_DIR/.git/hooks"
+echo ""
+echo "git hooks:"
+for hook in pre-commit post-checkout; do
+  if [[ -L "$HOOKS_DIR/$hook" || -f "$HOOKS_DIR/$hook" ]]; then
+    # Wrapper points at .omi/scripts/hooks/, OR the hook itself contains omi-log
+    if grep -qE "\.omi/scripts/hooks/|omi-log" "$HOOKS_DIR/$hook" 2>/dev/null; then
+      echo "  $hook:  ✓ installed"
+    else
+      echo "  $hook:  ⚠ present but doesn't look like the .omi hook"
+    fi
+  else
+    echo "  $hook:  ✗ NOT INSTALLED — run ./.omi/scripts/install-git-hooks.sh"
+  fi
+done
+
+# OMI-side ingest state
+OMI_STATE="/Users/mo/Documents/KAI-clone/OMI-dev/.claude/state/project-omi-ingest.json"
+echo ""
+echo "OMI ingest:"
+if [[ -f "$OMI_STATE" ]]; then
+  if grep -q "$PROJECT_DIR" "$OMI_STATE" 2>/dev/null; then
+    echo "  ✓ OMI has seen this project before (state file references it)"
+  else
+    echo "  ⚠ OMI hasn't ingested from this project yet — will happen on next iMac SessionStart"
+  fi
+else
+  echo "  (OMI ingest state file not found — first run will create it)"
+fi
+
+echo ""
+echo "==="

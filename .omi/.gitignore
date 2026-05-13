@@ -1,0 +1,7 @@
+# Nothing should be ignored in .omi/ — entries should be committed so they
+# travel between machines via git, which is how Cloud Dispatch sessions reach
+# Mike's iMac OMI.
+#
+# Per-machine ingest state lives on the OMI side at:
+#   <OMI-dev>/.claude/state/project-omi-ingest.json
+# (keyed by project absolute path), not here.

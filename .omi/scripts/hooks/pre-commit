@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# .omi pre-commit hook — auto-log every commit to .omi/log.md
+#
+# Fires on every `git commit`. Captures: commit SHA (after commit), message,
+# files staged, branch, agent (from $OMI_AGENT or env), host.
+#
+# This is the *foundation* layer of the ironclad capture system: even if no
+# AI ever calls omi-log explicitly, every commit produces an entry here.
+#
+# Runs in the project root because git invokes pre-commit hooks from there.
+
+set -e
+
+PROJECT_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+OMI_LOG="$PROJECT_DIR/.omi/scripts/omi-log"
+
+if [[ ! -x "$OMI_LOG" ]]; then
+  # .omi was removed or not initialized — silently exit, don't block commits
+  exit 0
+fi
+
+# Gather commit info — note: pre-commit fires BEFORE the commit is made,
+# so we don't have a commit SHA yet. We use the staged file list + commit msg.
+STAGED_FILES=$(git diff --cached --name-only | head -20 | paste -sd "," -)
+STAGED_COUNT=$(git diff --cached --name-only | wc -l | tr -d ' ')
+
+# Read commit message from the file git supplies as $1 to pre-commit (yes, sometimes empty)
+COMMIT_MSG=""
+if [[ -n "${1:-}" && -f "$1" ]]; then
+  COMMIT_MSG=$(head -1 "$1" | tr -d '\r')
+fi
+
+# Build a summary
+if [[ -z "$COMMIT_MSG" ]]; then
+  COMMIT_MSG="(commit message not captured by pre-commit hook)"
+fi
+
+SUMMARY="commit: $COMMIT_MSG"
+if [[ ${#SUMMARY} -gt 100 ]]; then
+  SUMMARY="${SUMMARY:0:97}..."
+fi
+
+# Auto-log the commit event. Best-effort — don't fail the commit if omi-log errors.
+"$OMI_LOG" "$SUMMARY" \
+  --task "git commit" \
+  --status note \
+  --files "${STAGED_FILES:-none}" \
+  --agent "${OMI_AGENT:-${ANTHROPIC_MODEL:-${CLAUDE_MODEL:-pre-commit-hook}}}" \
+  >/dev/null 2>&1 || true
+
+# Stage the updated log.md so it's part of THIS commit
+# (otherwise the log entry lands in a separate commit, splitting history)
+git add "$PROJECT_DIR/.omi/log.md" 2>/dev/null || true
+
+exit 0

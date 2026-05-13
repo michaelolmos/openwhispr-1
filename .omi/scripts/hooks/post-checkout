@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# .omi post-checkout hook — auto-log every branch switch to .omi/log.md
+#
+# Args from git: $1 = previous HEAD ref, $2 = new HEAD ref, $3 = flag (1=branch, 0=file)
+#
+# Only fires for branch switches (flag=1), not file checkouts.
+
+set -e
+
+PREV_REF="${1:-}"
+NEW_REF="${2:-}"
+FLAG="${3:-0}"
+
+# Only handle branch switches
+if [[ "$FLAG" != "1" ]]; then
+  exit 0
+fi
+
+# Identical refs = no actual switch (e.g., `git checkout same-branch`)
+if [[ "$PREV_REF" == "$NEW_REF" ]]; then
+  exit 0
+fi
+
+PROJECT_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+OMI_LOG="$PROJECT_DIR/.omi/scripts/omi-log"
+
+if [[ ! -x "$OMI_LOG" ]]; then
+  exit 0
+fi
+
+PREV_BRANCH=$(git -C "$PROJECT_DIR" name-rev --name-only "$PREV_REF" 2>/dev/null || echo "$PREV_REF")
+NEW_BRANCH=$(git -C "$PROJECT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
+
+"$OMI_LOG" "branch switch: $PREV_BRANCH → $NEW_BRANCH" \
+  --task "git checkout" \
+  --status note \
+  --agent "${OMI_AGENT:-post-checkout-hook}" \
+  >/dev/null 2>&1 || true
+
+exit 0

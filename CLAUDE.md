@@ -1,132 +1,231 @@
-# OpenWhispr Technical Reference for AI Assistants
+# OpenWhispr - AI Assistant Reference
 
-This document provides comprehensive technical details about the OpenWhispr project architecture for AI assistants working on the codebase.
+> **Production macOS Desktop App**: OpenWhispr is a native macOS desktop application compiled and distributed as a DMG to millions of users worldwide. Built with Electron 36, React 19 + TypeScript + Tailwind CSS v4, it provides AI-powered voice dictation using OpenAI Whisper (local via Python bridge or cloud API).
 
-## Project Overview
+## Important Context
 
-OpenWhispr is an Electron-based desktop dictation application that uses OpenAI Whisper for speech-to-text transcription. It supports both local (privacy-focused) and cloud (OpenAI API) processing modes.
+- **This is a production app** - Not a prototype. Changes affect real users.
+- **Distribution**: Compiled into signed DMG files and distributed to millions of Mac users
+- **Architecture**: Electron desktop app with dual-window system (floating overlay + control panel)
+- **Privacy-first**: Supports both local (on-device) and cloud processing modes
 
-## Architecture Overview
+## Quick Reference
 
-### Core Technologies
-- **Frontend**: React 19, TypeScript, Tailwind CSS v4, Vite
-- **Desktop Framework**: Electron 36 with context isolation
-- **Database**: better-sqlite3 for local transcription history
-- **UI Components**: shadcn/ui with Radix primitives
-- **Speech Processing**: OpenAI Whisper (local Python bridge + API)
-- **Audio Processing**: FFmpeg (bundled via ffmpeg-static)
-
-### Key Architectural Decisions
-
-1. **Dual Window Architecture**:
-   - Main Window: Minimal overlay for dictation (draggable, always on top)
-   - Control Panel: Full settings interface (normal window)
-   - Both use same React codebase with URL-based routing
-
-2. **Process Separation**:
-   - Main Process: Electron main, IPC handlers, database operations
-   - Renderer Process: React app with context isolation
-   - Preload Script: Secure bridge between processes
-
-3. **Audio Pipeline**:
-   - MediaRecorder API → Blob → ArrayBuffer → Base64 → IPC → File → FFmpeg → Whisper
-   - Automatic cleanup of temporary files after processing
-
-## File Structure and Responsibilities
-
-### Main Process Files
-
-- **main.js**: Application entry point, initializes all managers
-- **preload.js**: Exposes safe IPC methods to renderer via window.api
-
-### Helper Modules (src/helpers/)
-
-- **audioManager.js**: Handles audio device management
-- **clipboard.js**: Cross-platform clipboard operations with AppleScript fallback
-- **database.js**: SQLite operations for transcription history
-- **debugLogger.js**: Debug logging system with file output
-- **devServerManager.js**: Vite dev server integration
-- **dragManager.js**: Window dragging functionality
-- **environment.js**: Environment variable and OpenAI API management
-- **hotkeyManager.js**: Global hotkey registration and management
-- **ipcHandlers.js**: Centralized IPC handler registration
-- **menuManager.js**: Application menu management
-- **pythonInstaller.js**: Automatic Python installation for all platforms
-- **tray.js**: System tray icon and menu
-- **whisper.js**: Local Whisper integration and Python bridge
-- **windowConfig.js**: Centralized window configuration
-- **windowManager.js**: Window creation and lifecycle management
-
-### React Components (src/components/)
-
-- **App.jsx**: Main dictation interface with recording states
-- **ControlPanel.tsx**: Settings, history, model management UI
-- **OnboardingFlow.tsx**: 8-step first-time setup wizard
-- **SettingsPage.tsx**: Comprehensive settings interface
-- **WhisperModelPicker.tsx**: Model selection and download UI
-- **ui/**: Reusable UI components (buttons, cards, inputs, etc.)
-
-### React Hooks (src/hooks/)
-
-- **useAudioRecording.js**: MediaRecorder API wrapper with error handling
-- **useClipboard.ts**: Clipboard operations hook
-- **useDialogs.ts**: Electron dialog integration
-- **useHotkey.js**: Hotkey state management
-- **useLocalStorage.ts**: Type-safe localStorage wrapper
-- **usePermissions.ts**: System permission checks
-- **usePython.ts**: Python installation state
-- **useSettings.ts**: Application settings management
-- **useWhisper.ts**: Whisper model management
-
-### Services
-
-- **ReasoningService.ts**: AI processing for agent-addressed commands
-  - Detects when user addresses their named agent
-  - Routes to appropriate AI provider (OpenAI/Anthropic/Gemini)
-  - Removes agent name from final output
-  - Supports GPT-5, Claude Opus 4.1, and Gemini 2.5 models
-
-### Python Bridge
-
-- **whisper_bridge.py**: Standalone Python script for local Whisper
-  - Accepts audio file path and model selection
-  - Returns JSON with transcription result
-  - Handles FFmpeg path resolution for bundled executable
-  - 30-second timeout protection
-
-## Key Implementation Details
-
-### 1. FFmpeg Integration
-
-FFmpeg is bundled with the app and doesn't require system installation:
-```javascript
-// FFmpeg is unpacked from ASAR to app.asar.unpacked/node_modules/ffmpeg-static/
-// Python bridge receives FFmpeg path via environment variables:
-// FFMPEG_PATH, FFMPEG_EXECUTABLE, FFMPEG_BINARY
+### Essential Commands
+```bash
+npm run dev          # Development with hot reload (run this first)
+npm run start        # Production mode
+npm run pack         # Build unsigned app for testing
+npm run build:mac    # Signed macOS build (requires certs)
+npm run format       # Format JS/TS with Prettier + Python with Ruff
+npm run compile:globe # Rebuild macOS Globe key listener
 ```
 
-### 2. Audio Recording Flow
+### Key Entry Points
+| File | Purpose |
+|------|---------|
+| `main.js` | Electron main process entry, initializes all managers |
+| `preload.js` | IPC bridge between main and renderer (context isolation) |
+| `src/main.jsx` | React app entry point |
+| `src/App.jsx` | Main dictation interface with recording states |
+| `src/components/ControlPanel.tsx` | Settings/history window |
+| `src/components/OnboardingFlow.tsx` | First-time setup wizard (8 steps) |
 
-1. User presses hotkey → MediaRecorder starts
-2. Audio chunks collected in array
-3. User presses hotkey again → Recording stops
-4. Blob created from chunks → Converted to ArrayBuffer
-5. Sent via IPC as Base64 string (size limits)
-6. Main process writes to temporary file
-7. Whisper processes file → Result sent back
-8. Temporary file deleted
+### Directory Structure
+```
+/                           # Root: Electron main process files
+├── main.js                 # App entry, manager initialization
+├── preload.js              # IPC bridge (window.electronAPI)
+├── whisper_bridge.py       # Local Whisper Python script
+├── groq_bridge.py          # Groq API bridge
+├── moonshine_bridge.py     # Moonshine model bridge
+└── src/                    # React application
+    ├── App.jsx             # Dictation overlay UI
+    ├── components/         # React components (TSX preferred)
+    │   ├── ui/             # shadcn/ui primitives (35 components)
+    │   └── lib/utils.ts    # Utility functions (cn, etc.)
+    ├── helpers/            # Main process managers (JS)
+    ├── hooks/              # React hooks (13 custom hooks)
+    ├── services/           # AI reasoning services (TS)
+    ├── models/             # Model registry (single source of truth)
+    ├── config/             # App constants and config
+    ├── utils/              # Shared utilities
+    └── stores/             # State management
+```
 
-### 3. Local Whisper Models
+---
 
-Models stored in `~/.cache/whisper/`:
-- tiny: 39MB (fastest, lowest quality)
-- base: 74MB (recommended balance)
-- small: 244MB (better quality)
-- medium: 769MB (high quality)
-- large: 1.5GB (best quality)
-- turbo: 809MB (fast with good quality)
+## Architecture Deep Dive
 
-### 4. Database Schema
+### Dual Window System
+The app uses two Electron windows:
+1. **Main Window** (`App.jsx`): Minimal floating overlay for dictation
+   - Always on top, draggable, transparent background
+   - Click-through when not interactive
+2. **Control Panel** (`ControlPanel.tsx`): Full settings/history interface
+   - Normal window behavior, shows in taskbar
+
+Both render from same React codebase with URL-based routing.
+
+### Process Communication (IPC)
+```
+Renderer Process                Main Process
+─────────────────              ─────────────────
+window.electronAPI  ──────────▶  ipcMain handlers
+   (preload.js)                  (ipcHandlers.js)
+```
+
+**Adding a new IPC channel:**
+1. Add handler in `src/helpers/ipcHandlers.js`
+2. Expose in `preload.js` under `contextBridge.exposeInMainWorld`
+3. Use in React via `window.electronAPI.yourMethod()`
+
+### Audio Pipeline
+```
+MediaRecorder → Blob → ArrayBuffer → Base64 → IPC → Temp File → FFmpeg → Whisper
+                                                                         ↓
+                                                              Result → Cleanup
+```
+- 10MB size limit for IPC transfers
+- 30s timeout protection on transcription
+- FFmpeg bundled via `ffmpeg-static` (unpacked from ASAR)
+
+### Manager Pattern
+All core functionality is split into manager classes in `src/helpers/`:
+
+| Manager | Responsibility |
+|---------|---------------|
+| `WindowManager` | Window creation, lifecycle, always-on-top |
+| `HotkeyManager` | Global keyboard shortcut registration |
+| `WhisperManager` | Local/cloud transcription orchestration |
+| `ClipboardManager` | Cross-platform paste with AppleScript fallback |
+| `DatabaseManager` | SQLite operations for history |
+| `EnvironmentManager` | API keys, .env file management |
+| `TrayManager` | System tray menu and icon |
+| `GlobeKeyManager` | macOS Globe/Fn key listener (Swift binary) |
+| `ModelManager` | Local GGUF model downloads and management |
+
+---
+
+## AI Integration
+
+### Multi-Provider Support
+All models defined in `src/models/modelRegistryData.json` (single source of truth):
+
+| Provider | Models | Notes |
+|----------|--------|-------|
+| **OpenAI** | GPT-5.2, GPT-5 Mini/Nano, GPT-4.1 series | Uses Responses API (`/v1/responses`) |
+| **Anthropic** | Claude Opus 4.5, Sonnet 4.5, Haiku 4.5 | Routes through IPC (avoids CORS) |
+| **Gemini** | 2.5 Pro/Flash/Flash-Lite, 2.0 Flash | Direct API, increased token limits |
+| **Groq** | Llama, Mixtral | Ultra-fast inference |
+| **Local** | Qwen, Llama, Mistral GGUF | Via llama.cpp runtime |
+
+### ReasoningService (`src/services/ReasoningService.ts`)
+Handles agent-addressed commands:
+1. Detects "Hey [AgentName]" patterns in transcription
+2. Routes to appropriate AI provider based on settings
+3. Processes command and removes agent reference from output
+4. Falls back to original text on API errors
+
+### API Key Storage
+- Persisted to `.env` file via `EnvironmentManager.saveAllKeysToEnvFile()`
+- Keys: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`
+- Reloaded automatically on app restart
+
+---
+
+## Development Patterns
+
+### Adding a New Feature
+
+**New React Component:**
+```tsx
+// src/components/MyFeature.tsx
+import { Button } from "@/components/ui/button";  // shadcn/ui imports
+import { useSettings } from "@/hooks/useSettings";
+
+export function MyFeature() {
+  const { settings, updateSettings } = useSettings();
+  // ...
+}
+```
+
+**New Setting:**
+1. Add to `src/hooks/useSettings.ts` type definitions
+2. Add UI in `src/components/SettingsPage.tsx`
+3. Handle persistence (localStorage keys listed in settings section below)
+
+**New Main Process Feature:**
+1. Create manager in `src/helpers/MyManager.js`
+2. Initialize in `main.js`
+3. Add IPC handlers in `src/helpers/ipcHandlers.js`
+4. Expose in `preload.js`
+
+### Settings Storage (localStorage keys)
+```javascript
+whisperModel         // Selected Whisper model name
+useLocalWhisper      // Boolean: local vs cloud processing
+openaiApiKey         // Encrypted OpenAI key
+anthropicApiKey      // Encrypted Anthropic key
+geminiApiKey         // Encrypted Gemini key
+groqApiKey           // Encrypted Groq key
+language             // Language code (e.g., "en", "auto")
+agentName            // Custom AI agent name
+reasoningModel       // Selected reasoning model ID
+reasoningProvider    // AI provider (openai/anthropic/gemini/groq/local)
+hotkey               // Custom hotkey configuration
+hasCompletedOnboarding  // Onboarding completion flag
+```
+
+### Code Style
+- **TypeScript** for new React components (`.tsx`)
+- **JavaScript** for main process managers (`.js`)
+- **shadcn/ui** patterns for UI components
+- Descriptive error messages for user-facing errors
+- Comprehensive debug logging with `debugLogger`
+- Clean up resources (listeners, files, processes)
+
+---
+
+## Troubleshooting
+
+### Common Issues
+
+| Issue | Solution |
+|-------|----------|
+| No audio detected | Check FFmpeg path, verify mic permissions, check debug logs |
+| Transcription fails | Ensure Python/Whisper installed, check temp file creation |
+| Clipboard not working | macOS: check accessibility permissions, uses AppleScript fallback |
+| Build signing fails | Use `npm run pack` for unsigned builds, or set up Apple Developer account |
+| Hotkey not working | Check for conflicts, try changing hotkey in settings |
+
+### Debug Mode
+Enable with `.env`:
+```env
+OPENWHISPR_LOG_LEVEL=debug
+```
+Or launch with `--log-level=debug`. Logs saved to platform app data directory.
+
+### Platform-Specific Notes
+
+**macOS:**
+- Requires Accessibility permissions for clipboard paste
+- Globe key requires Xcode CLI tools (`xcode-select --install`)
+- Dock icon visible with activity indicator
+
+**Windows:**
+- Python PATH handled automatically by installer
+- Uses standard clipboard APIs
+- NSIS installer for distribution
+
+**Linux:**
+- Supports AppImage, deb, rpm, tar.gz, Flatpak
+- Requires `xdotool` (X11) or `wtype` (Wayland) for paste
+- KDE Wayland needs `kdotool` for terminal detection
+
+---
+
+## Database Schema
 
 ```sql
 CREATE TABLE transcriptions (
@@ -141,198 +240,91 @@ CREATE TABLE transcriptions (
 );
 ```
 
-### 5. Settings Storage
+---
 
-Settings stored in localStorage with these keys:
-- `whisperModel`: Selected Whisper model
-- `useLocalWhisper`: Boolean for local vs cloud
-- `openaiApiKey`: Encrypted API key
-- `anthropicApiKey`: Encrypted API key
-- `geminiApiKey`: Encrypted API key
-- `language`: Selected language code
-- `agentName`: User's custom agent name
-- `reasoningModel`: Selected AI model for processing
-- `reasoningProvider`: AI provider (openai/anthropic/gemini/local)
-- `hotkey`: Custom hotkey configuration
-- `hasCompletedOnboarding`: Onboarding completion flag
+## Whisper Models
 
-### 6. Language Support
+Local models stored in `~/.cache/whisper/`:
 
-58 languages supported (see src/utils/languages.ts):
-- Each language has a two-letter code and label
-- "auto" for automatic detection
-- Passed to Whisper via --language parameter
+| Model | Size | Quality | Speed |
+|-------|------|---------|-------|
+| tiny | 39MB | Lowest | Fastest |
+| base | 74MB | Good balance | Fast |
+| small | 244MB | Better | Medium |
+| medium | 769MB | High | Slower |
+| large | 1.5GB | Best | Slowest |
+| turbo | 809MB | Good | Fast |
 
-### 7. Agent Naming System
+---
 
-- User names their agent during onboarding (step 6/8)
-- Name stored in localStorage and database
-- ReasoningService detects "Hey [AgentName]" patterns
-- AI processes command and removes agent reference from output
-- Supports multiple AI providers (all models defined in `src/models/modelRegistryData.json`):
-  - **OpenAI** (Responses API):
-    - GPT-5.2 (`gpt-5.2`) - Latest flagship reasoning model
-    - GPT-5 Mini (`gpt-5-mini`) - Fast and cost-efficient
-    - GPT-5 Nano (`gpt-5-nano`) - Ultra-fast, low latency
-    - GPT-4.1 Series (`gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`) - Strong baseline with 1M context
-  - **Anthropic** (Via IPC bridge to avoid CORS):
-    - Claude Sonnet 4.5 (`claude-sonnet-4-5`) - Balanced performance
-    - Claude Haiku 4.5 (`claude-haiku-4-5`) - Fast with near-frontier intelligence
-    - Claude Opus 4.5 (`claude-opus-4-5`) - Most capable Claude model
-  - **Google Gemini** (Direct API integration):
-    - Gemini 2.5 Pro (`gemini-2.5-pro`) - Most capable Gemini model
-    - Gemini 2.5 Flash (`gemini-2.5-flash`) - High-performance with thinking
-    - Gemini 2.5 Flash Lite (`gemini-2.5-flash-lite`) - Lowest latency and cost
-    - Gemini 2.0 Flash (`gemini-2.0-flash`) - Fast, long-context option
-  - **Local**: GGUF models via llama.cpp (Qwen, Llama, Mistral, GPT-OSS)
+## Build & Release
 
-### 8. Model Registry Architecture
-
-All AI model definitions are centralized in `src/models/modelRegistryData.json` as the single source of truth:
-
-```json
-{
-  "cloudProviders": [...],   // OpenAI, Anthropic, Gemini API models
-  "localProviders": [...]    // GGUF models with download URLs
-}
+### Development Build (Unsigned)
+```bash
+npm run pack
+# Output: dist/mac-arm64/Whispr.app (or platform equivalent)
 ```
 
-**Key files:**
-- `src/models/modelRegistryData.json` - Single source of truth for all models
-- `src/models/ModelRegistry.ts` - TypeScript wrapper with helper methods
-- `src/config/aiProvidersConfig.ts` - Derives AI_MODES from registry
-- `src/utils/languages.ts` - Derives REASONING_PROVIDERS from registry
-- `src/helpers/modelManagerBridge.js` - Handles local model downloads
+### Production Build (Signed)
+```bash
+npm run build:mac    # Requires Apple Developer account
+npm run build:win    # Requires code signing cert
+npm run build:linux  # No signing required
+```
 
-**Local model features:**
-- Each model has `hfRepo` for direct HuggingFace download URLs
-- `promptTemplate` defines the chat format (ChatML, Llama, Mistral)
-- Download URLs constructed as: `{baseUrl}/{hfRepo}/resolve/main/{fileName}`
+### ASAR Unpacking
+These are unpacked from ASAR for native module access:
+- `ffmpeg-static` (bundled FFmpeg binary)
+- `better-sqlite3` (native SQLite module)
+- `resources/` (Python runtime, Swift binaries)
 
-### 9. API Integrations and Updates
+---
 
-**OpenAI Responses API (September 2025)**:
-- Migrated from Chat Completions to new Responses API
-- Endpoint: `https://api.openai.com/v1/responses`
-- Simplified request format with `input` array instead of `messages`
-- New response format with `output` array containing typed items
-- Automatic handling of GPT-5 and o-series model requirements
-- No temperature parameter for newer models (GPT-5, o-series)
+## Testing Checklist
 
-**Anthropic Integration**:
-- Routes through IPC handler to avoid CORS issues in renderer process
-- Uses main process for API calls with proper error handling
-- Model IDs use alias format (e.g., `claude-sonnet-4-5` not date-suffixed versions)
-
-**Gemini Integration**:
-- Direct API calls from renderer process
-- Increased token limits for Gemini 2.5 Pro (2000 minimum)
-- Proper handling of thinking process in responses
-- Error handling for MAX_TOKENS finish reason
-
-**API Key Persistence**:
-- All API keys now properly persist to `.env` file
-- Keys stored in environment variables and reloaded on app start
-- Centralized `saveAllKeysToEnvFile()` method ensures consistency
-
-### 9. Debug Mode
-
-Enable with `--log-level=debug` or `OPENWHISPR_LOG_LEVEL=debug` (can be set in `.env`):
-- Logs saved to platform-specific app data directory
-- Comprehensive logging of audio pipeline
-- FFmpeg path resolution details
-- Audio level analysis
-- Complete reasoning pipeline debugging with stage-by-stage logging
-
-## Development Guidelines
-
-### Adding New Features
-
-1. **New IPC Channel**: Add to both ipcHandlers.js and preload.js
-2. **New Setting**: Update useSettings.ts and SettingsPage.tsx
-3. **New UI Component**: Follow shadcn/ui patterns in src/components/ui
-4. **New Manager**: Create in src/helpers/, initialize in main.js
-
-### Testing Checklist
-
+Before submitting changes:
 - [ ] Test both local and cloud processing modes
-- [ ] Verify hotkey works globally
-- [ ] Check clipboard pasting on all platforms
+- [ ] Verify global hotkey works
+- [ ] Check clipboard pasting works
 - [ ] Test with different audio input devices
-- [ ] Verify Python auto-installation
-- [ ] Test all Whisper models
-- [ ] Check agent naming functionality
+- [ ] Verify Python auto-installation flow
+- [ ] Test agent naming functionality
+- [ ] Check all AI providers (OpenAI, Anthropic, Gemini, Groq)
+- [ ] Run `npm run format` before committing
 
-### Common Issues and Solutions
+---
 
-1. **No Audio Detected**:
-   - Check FFmpeg path resolution
-   - Verify microphone permissions
-   - Check audio levels in debug logs
+## Quick Fixes
 
-2. **Transcription Fails**:
-   - Ensure Python/Whisper installed
-   - Check temporary file creation
-   - Verify FFmpeg is executable
+### Reset App State
+```bash
+# macOS
+rm -rf ~/Library/Application\ Support/whispr/
+rm -rf ~/.cache/whisper/
 
-3. **Clipboard Not Working**:
-   - macOS: Check accessibility permissions
-   - Use AppleScript fallback on macOS
+# Windows
+rd /s /q %APPDATA%\whispr
+rd /s /q %USERPROFILE%\.cache\whisper
+```
 
-4. **Build Issues**:
-   - Use `npm run pack` for unsigned builds (CSC_IDENTITY_AUTO_DISCOVERY=false)
-   - Signing requires Apple Developer account
-   - ASAR unpacking needed for FFmpeg/Python bridge
-   - afterSign.js automatically skips signing when CSC_IDENTITY_AUTO_DISCOVERY=false
+### Rebuild Globe Listener (macOS)
+```bash
+npm run compile:globe
+```
 
-### Platform-Specific Notes
+### Clear Python Environment
+The app uses an isolated venv in app data directory. To reset:
+```bash
+# macOS
+rm -rf ~/Library/Application\ Support/whispr/python-venv/
 
-**macOS**:
-- Requires accessibility permissions for clipboard
-- Uses AppleScript for reliable pasting
-- Notarization needed for distribution
-- Shows in dock with indicator dot when running (LSUIElement: false)
+# Windows
+rd /s /q %APPDATA%\whispr\python-venv
+```
 
-**Windows**:
-- Python installer handles PATH automatically
-- No special permissions needed
-- NSIS installer for distribution
 
-**Linux**:
-- Multiple package manager support
-- Standard XDG directories
-- AppImage for distribution
+## .omi/ — Project Agent
 
-## Code Style and Conventions
+This project has an OMI handoff log at `.omi/log.md`. **Before ending any session, call `./.omi/scripts/omi-log "<summary>"`** to log what you did. See `.omi/CLAUDE.md` for the full contract and `.omi/INTEGRITY.md` for what NEVER to log (secrets, PII).
 
-- Use TypeScript for new React components
-- Follow existing patterns in helpers/
-- Descriptive error messages for users
-- Comprehensive debug logging
-- Clean up resources (files, listeners)
-- Handle edge cases gracefully
-
-## Performance Considerations
-
-- Whisper model size vs speed tradeoff
-- Audio blob size limits for IPC (10MB)
-- Temporary file cleanup
-- Memory usage with large models
-- Process timeout protection (30s)
-
-## Security Considerations
-
-- API keys stored in system keychain when possible
-- Context isolation enabled
-- No remote code execution
-- Sanitized file paths
-- Limited IPC surface area
-
-## Future Enhancements to Consider
-
-- Streaming transcription support
-- Custom wake word detection
-- Multi-language UI
-- Cloud model selection
-- Batch transcription
-- Export formats beyond clipboard
+The log is committed to git so it travels between machines. When Mike syncs this project to his iMac, OMI's SessionStart hook ingests new entries automatically — your work transfers to OMI's persistent brain without manual intervention.
